@@ -1,5 +1,6 @@
 package de.oche.darts
 
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.os.Bundle
 import android.util.Size
@@ -8,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
@@ -47,7 +49,7 @@ class MainActivity : ComponentActivity() {
             val provider = future.get()
             val selector = ResolutionSelector.Builder()
                 .setResolutionStrategy(
-                    ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                    ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
                 )
                 .build()
             val analysis = ImageAnalysis.Builder()
@@ -57,7 +59,23 @@ class MainActivity : ComponentActivity() {
             analysis.setAnalyzer(executor, vm.analyzer)
             provider.unbindAll()
             camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+            readFocalRatio()
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    /** Focal length relative to the long sensor side; lets the detector reconstruct the camera pose exactly. */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun readFocalRatio() {
+        val c = camera ?: return
+        try {
+            val info = Camera2CameraInfo.from(c.cameraInfo)
+            val focal = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return
+            val sensor = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return
+            val long = maxOf(sensor.width, sensor.height)
+            if (focal > 0f && long > 0f) vm.detector.focalRatio = (focal / long).toDouble()
+        } catch (e: Exception) {
+            // unknown: the detector estimates the focal length itself
+        }
     }
 
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)

@@ -16,7 +16,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import java.util.Locale
 
-enum class Screen { HOME, CALIBRATE, GAME }
+enum class Screen { HOME, SETUP, CALIBRATE, GAME, HISTORY, SETTINGS }
 
 class DartsViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -36,20 +36,26 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
     var mask by mutableStateOf<ImageBitmap?>(null)
         private set
 
-    // calibration (normalised image coordinates of the 20 / 6 / 3 / 11 points)
+    // calibration: normalised image coordinates of all CAL_POINTS
     var calib by mutableStateOf(loadCalib())
+        private set
+    var calExtra by mutableStateOf(prefs.getBoolean("calExtra", false))
         private set
     var calibrated by mutableStateOf(prefs.getBoolean("calibrated", false))
         private set
 
-    // setup
+    // players and game setup
     var names by mutableStateOf(prefs.getString("names", "Spieler 1|Spieler 2")!!.split("|"))
         private set
-    var startScore by mutableIntStateOf(prefs.getInt("start", 501))
-    var doubleOut by mutableStateOf(prefs.getBoolean("dout", true))
-    var legs by mutableIntStateOf(prefs.getInt("legs", 1))
+    var gameType by mutableStateOf(runCatching { GameType.valueOf(prefs.getString("type", "X01")!!) }.getOrDefault(GameType.X01))
+        private set
+    var settings by mutableStateOf(GameSettings.fromJson(prefs.getString("settings", null)))
+        private set
+
+    // detection settings
     var threshold by mutableFloatStateOf(prefs.getFloat("thr", 28f))
     var minArea by mutableFloatStateOf(prefs.getFloat("area", 30f))
+    var tipLength by mutableFloatStateOf(prefs.getFloat("tip", 5f))
     var voice by mutableStateOf(prefs.getBoolean("voice", true))
 
     // game
@@ -58,9 +64,16 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var detStatus by mutableStateOf("Kamera startet …")
         private set
-    var game by mutableStateOf<X01?>(null)
+    var game by mutableStateOf<DartGame?>(null)
+        private set
+    /** Last detected dart in image pixels (tip, tail) – drawn as a line so you can see what the camera found. */
+    var lastDetection by mutableStateOf<Pair<Pt, Pt>?>(null)
         private set
     private val actions = mutableListOf<Action>()
+    private var seed = 0L
+
+    var history by mutableStateOf(History.parse(prefs.getString("history", null)))
+        private set
 
     /** Set by the activity: locks auto exposure / white balance so lighting does not drift during a game. */
     var lockExposure: ((Boolean) -> Unit)? = null
@@ -73,7 +86,7 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         applyDetectorSettings()
-        detector.calibration = if (calibrated) calib else null
+        detector.calibration = if (calibrated) activeCalib() else null
         tts = TextToSpeech(app) { st ->
             if (st == TextToSpeech.SUCCESS) {
                 tts?.setLanguage(Locale.GERMAN)
@@ -100,37 +113,75 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
             is DetectorEvent.Mask -> mask = Bitmap.createBitmap(ev.argb, ev.w, ev.h, Bitmap.Config.ARGB_8888).asImageBitmap()
             is DetectorEvent.Hit -> {
                 val g = game ?: return
-                if (screen != Screen.GAME || !autoDetect || g.winner != null) return
+                if (screen != Screen.GAME || !autoDetect || g.finished) return
                 // Any change after a finished turn means the darts are being pulled.
                 if (g.turnDone) { next(auto = true); return }
-                perform(Action.Throw(ev.dart, ev.boardX, ev.boardY))
+                lastDetection = ev.tip to ev.tail
+                perform(Action.Throw(ev.dart, ev.board.x, ev.board.y))
             }
             DetectorEvent.Takeout -> {
                 val g = game ?: return
-                if (screen == Screen.GAME && autoDetect && g.turnDone && g.winner == null) next(auto = true)
+                if (screen == Screen.GAME && autoDetect && g.turnDone && !g.finished) next(auto = true)
             }
         }
     }
 
-    // ---------- game ----------
-    fun startGame() {
-        val cfg = GameConfig(
-            names.mapIndexed { i, n -> n.trim().ifEmpty { "Spieler ${i + 1}" } },
-            startScore, doubleOut, legs,
-        )
+    // ---------- navigation ----------
+    fun selectGame(t: GameType) {
+        gameType = t
+        prefs.edit().putString("type", t.name).apply()
+        screen = Screen.SETUP
+    }
+
+    fun openHistory() { screen = Screen.HISTORY }
+    fun openSettings() { screen = Screen.SETTINGS }
+
+    fun goHome() {
+        if (screen == Screen.CALIBRATE) {
+            calib = loadCalib()
+            calExtra = prefs.getBoolean("calExtra", false)
+        }
+        saveFinishedGame()
+        detector.enabled = false
+        lockExposure?.invoke(false)
+        game = null
         actions.clear()
-        game = X01(cfg)
+        lastDetection = null
+        screen = Screen.HOME
+    }
+
+    // ---------- game ----------
+    fun canStart() = names.size >= gameType.minPlayers
+
+    fun startGame() {
+        if (!canStart()) return
+        val ns = names.mapIndexed { i, n -> n.trim().ifEmpty { "Spieler ${i + 1}" } }
+        seed = System.currentTimeMillis()
+        actions.clear()
+        lastDetection = null
+        val g = createGame(gameType, ns, settings, seed)
+        game = g
         screen = Screen.GAME
         detector.enabled = true
         detector.requestReference(500)
         lockExposure?.invoke(true)
-        say("$startScore. ${cfg.names[0]}, Game on!")
+        val t = g.target()
+        say("${g.title}. ${ns[0]}" + (if (t != null) ". $t" else "") + ". Game on!")
     }
 
     fun rematch() {
+        saveFinishedGame()
         if (names.size > 1) names = names.drop(1) + names.first()
-        saveSettings()
+        saveNames()
         startGame()
+    }
+
+    private fun saveFinishedGame() {
+        val g = game ?: return
+        if (!g.finished) return
+        history = listOf(History.fromGame(g)) + history
+        prefs.edit().putString("history", History.serialise(history)).apply()
+        game = null
     }
 
     private fun perform(a: Action) {
@@ -139,8 +190,8 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun rebuild(announce: Boolean) {
-        val cfg = game?.cfg ?: return
-        val g = X01(cfg)
+        val old = game ?: return
+        val g = createGame(gameType, old.names, settings, seed)
         actions.forEachIndexed { i, a -> g.apply(a, i) }
         game = g
         if (announce) g.announcement?.let { say(it) }
@@ -148,7 +199,8 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun next(auto: Boolean = false) {
         val g = game ?: return
-        if (g.winner != null) return
+        if (g.finished) return
+        lastDetection = null
         perform(Action.Next)
         detector.requestReference(if (auto) 1500 else 700)
     }
@@ -156,6 +208,7 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
     fun undo() {
         if (actions.isEmpty()) return
         actions.removeAt(actions.size - 1)
+        lastDetection = null
         rebuild(announce = false)
     }
 
@@ -173,16 +226,14 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
         rebuild(announce = false)
     }
 
-    fun goHome() {
-        if (screen == Screen.CALIBRATE) calib = loadCalib()
-        detector.enabled = false
-        lockExposure?.invoke(false)
-        game = null
-        actions.clear()
-        screen = Screen.HOME
+    fun clearHistory() {
+        history = emptyList()
+        prefs.edit().remove("history").apply()
     }
 
     // ---------- calibration ----------
+    fun activeCalib(): List<Pt> = if (calExtra) calib else calib.take(CAL_BASIC)
+
     fun openCalibration() {
         detector.enabled = false
         lockExposure?.invoke(false)
@@ -190,43 +241,82 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun moveCalib(i: Int, p: Pt) {
-        calib = calib.toMutableList().also { it[i] = p }
+        calib = calib.toMutableList().also { it[i] = Pt(p.x.coerceIn(0.0, 1.0), p.y.coerceIn(0.0, 1.0)) }
+    }
+
+    fun setExtraPoints(on: Boolean) {
+        if (on && !prefs.getBoolean("extraSet", false)) predictExtraPoints()
+        calExtra = on
+    }
+
+    /** Places the extra points where the four main points say they should be. */
+    fun predictExtraPoints() {
+        val hm = Homography.fromPoints(CAL_POINTS.take(CAL_BASIC).map { it.board }, calib.take(CAL_BASIC)) ?: return
+        calib = calib.mapIndexed { i, p ->
+            if (i < CAL_BASIC) p else hm.map(CAL_POINTS[i].board.x, CAL_POINTS[i].board.y).let { Pt(it.x.coerceIn(0.0, 1.0), it.y.coerceIn(0.0, 1.0)) }
+        }
     }
 
     fun resetCalibration() {
-        calib = DEFAULT_CALIB
+        calib = DEFAULT_CALIB + List(CAL_POINTS.size - CAL_BASIC) { Pt(0.5, 0.5) }
+        predictExtraPoints()
     }
 
     fun saveCalibration() {
         val e = prefs.edit()
         calib.forEachIndexed { i, p -> e.putFloat("c${i}x", p.x.toFloat()).putFloat("c${i}y", p.y.toFloat()) }
-        e.putBoolean("calibrated", true).apply()
+        e.putBoolean("calibrated", true).putBoolean("calExtra", calExtra)
+        if (calExtra) e.putBoolean("extraSet", true)
+        e.apply()
         calibrated = true
-        detector.calibration = calib
+        detector.calibration = activeCalib()
         screen = Screen.HOME
     }
 
     private fun loadCalib(): List<Pt> {
-        if (!prefs.contains("c0x")) return DEFAULT_CALIB
-        return (0 until 4).map { i ->
+        if (!prefs.contains("c0x")) {
+            val hm = Homography.fromPoints(CAL_POINTS.take(CAL_BASIC).map { it.board }, DEFAULT_CALIB)
+            return CAL_POINTS.indices.map { i ->
+                if (i < CAL_BASIC) DEFAULT_CALIB[i]
+                else hm?.map(CAL_POINTS[i].board.x, CAL_POINTS[i].board.y) ?: Pt(0.5, 0.5)
+            }
+        }
+        val base = (0 until CAL_BASIC).map { i ->
             Pt(prefs.getFloat("c${i}x", 0.5f).toDouble(), prefs.getFloat("c${i}y", 0.5f).toDouble())
+        }
+        val hm = Homography.fromPoints(CAL_POINTS.take(CAL_BASIC).map { it.board }, base)
+        return CAL_POINTS.indices.map { i ->
+            when {
+                i < CAL_BASIC -> base[i]
+                prefs.contains("c${i}x") -> Pt(prefs.getFloat("c${i}x", 0.5f).toDouble(), prefs.getFloat("c${i}y", 0.5f).toDouble())
+                else -> hm?.map(CAL_POINTS[i].board.x, CAL_POINTS[i].board.y) ?: Pt(0.5, 0.5)
+            }
         }
     }
 
-    // ---------- settings ----------
+    // ---------- players & settings ----------
     fun setName(i: Int, v: String) {
         names = names.toMutableList().also { it[i] = v.replace("|", "") }
-        saveSettings()
+        saveNames()
     }
 
     fun addPlayer() {
-        if (names.size < 4) names = names + "Spieler ${names.size + 1}"
-        saveSettings()
+        if (names.size < 8) names = names + "Spieler ${names.size + 1}"
+        saveNames()
     }
 
     fun removePlayer(i: Int) {
         if (names.size > 1) names = names.toMutableList().also { it.removeAt(i) }
-        saveSettings()
+        saveNames()
+    }
+
+    private fun saveNames() {
+        prefs.edit().putString("names", names.joinToString("|")).apply()
+    }
+
+    fun updateSettings(s: GameSettings) {
+        settings = s
+        prefs.edit().putString("settings", s.toJson()).apply()
     }
 
     fun setMaskVisible(v: Boolean) {
@@ -238,22 +328,20 @@ class DartsViewModel(app: Application) : AndroidViewModel(app) {
     fun applyDetectorSettings() {
         detector.threshold = threshold.toInt()
         detector.minArea = minArea.toInt()
+        detector.tipLengthMm = tipLength.toDouble()
     }
 
-    fun saveSettings() {
+    fun saveDetectorSettings() {
         prefs.edit()
-            .putString("names", names.joinToString("|"))
-            .putInt("start", startScore)
-            .putBoolean("dout", doubleOut)
-            .putInt("legs", legs)
             .putFloat("thr", threshold)
             .putFloat("area", minArea)
+            .putFloat("tip", tipLength)
             .putBoolean("voice", voice)
             .apply()
     }
 
     private fun say(t: String) {
-        if (voice && ttsReady) tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "oche")
+        if (t.isNotBlank() && voice && ttsReady) tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "oche")
     }
 
     override fun onCleared() {

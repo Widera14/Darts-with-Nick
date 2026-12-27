@@ -5,16 +5,13 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,35 +36,28 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import kotlin.math.cos
-import kotlin.math.sin
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private val Red = Color(0xFFFF4D61)
-private val Green = Color(0xFF35C47F)
-private val Bg = Color(0xFF0D1210)
-private val Panel = Color(0xFF161D1A)
-private val Line = Color(0xFF28332E)
-private val Fg = Color(0xFFECF2EE)
-private val Muted = Color(0xFF8F9B95)
+internal val Red = Color(0xFFFF4D61)
+internal val Green = Color(0xFF35C47F)
+internal val Bg = Color(0xFF0D1210)
+internal val Panel = Color(0xFF161D1A)
+internal val Line = Color(0xFF28332E)
+internal val Fg = Color(0xFFECF2EE)
+internal val Muted = Color(0xFF8F9B95)
 
 @Composable
 fun OcheTheme(content: @Composable () -> Unit) {
@@ -105,8 +94,11 @@ fun App(vm: DartsViewModel, onCameraPermission: () -> Unit) {
         } else {
             when (vm.screen) {
                 Screen.HOME -> HomeScreen(vm)
+                Screen.SETUP -> SetupScreen(vm)
                 Screen.CALIBRATE -> CalibrateScreen(vm)
                 Screen.GAME -> GameScreen(vm)
+                Screen.HISTORY -> HistoryScreen(vm)
+                Screen.SETTINGS -> SettingsScreen(vm)
             }
         }
     }
@@ -115,32 +107,38 @@ fun App(vm: DartsViewModel, onCameraPermission: () -> Unit) {
 // ---------------------------------------------------------------- small pieces
 
 @Composable
-private fun Label(text: String) {
+internal fun Label(text: String) {
     Text(text.uppercase(), color = Muted, fontSize = 12.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
-private fun <T> Toggles(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+internal fun <T> Toggles(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEach { o ->
             if (o == selected) {
-                Button(onClick = { onSelect(o) }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text(label(o)) }
+                Button(onClick = { onSelect(o) }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text(label(o)) }
             } else {
-                OutlinedButton(onClick = { onSelect(o) }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text(label(o)) }
+                OutlinedButton(onClick = { onSelect(o) }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text(label(o)) }
             }
         }
     }
 }
 
 @Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f))
+        Text(label, Modifier.weight(1f), fontSize = 14.sp)
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
-private fun f1(v: Double) = "%.1f".format(v)
+@Composable
+private fun TopBar(title: String, onBack: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onBack) { Text("← Zurück") }
+        Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+    }
+}
 
 // ---------------------------------------------------------------- home
 
@@ -149,10 +147,144 @@ fun HomeScreen(vm: DartsViewModel) {
     Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
         Column(
             Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Oche Darts", fontSize = 34.sp, fontWeight = FontWeight.Bold)
-            Text("X01 mit Kamera-Erkennung", color = Muted)
+            Text("Oche Darts", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            Label("Spiele")
+            GameGrid(GameType.entries.filter { !it.training }) { vm.selectGame(it) }
+            Label("Training")
+            GameGrid(GameType.entries.filter { it.training }) { vm.selectGame(it) }
+        }
+        Column(
+            Modifier.width(300.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Label("Kamera")
+                    Text(
+                        if (vm.calibrated) "Kalibriert" + (if (vm.calExtra) " (mit Zusatzpunkten)." else ".") + " Neu kalibrieren, wenn das Handy bewegt wurde."
+                        else "Noch nicht kalibriert. Ohne Kalibrierung kannst du nur von Hand zählen.",
+                        fontSize = 14.sp,
+                    )
+                    Button(onClick = { vm.openCalibration() }, modifier = Modifier.fillMaxWidth()) { Text("Kalibrieren") }
+                }
+            }
+            OutlinedButton(onClick = { vm.openSettings() }, modifier = Modifier.fillMaxWidth()) { Text("Erkennung & Ansager") }
+            OutlinedButton(onClick = { vm.openHistory() }, modifier = Modifier.fillMaxWidth()) { Text("Verlauf & Statistik") }
+        }
+    }
+}
+
+@Composable
+private fun GameGrid(types: List<GameType>, onClick: (GameType) -> Unit) {
+    types.chunked(2).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            row.forEach { t ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    modifier = Modifier.weight(1f).clickable { onClick(t) },
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(t.title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(t.desc, fontSize = 12.sp, color = Muted, maxLines = 2)
+                    }
+                }
+            }
+            if (row.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- game setup
+
+private fun rules(t: GameType): String = when (t) {
+    GameType.X01 -> "Von der Startzahl auf genau 0 spielen. Bei Double Out muss der letzte Dart ein Doppel sein, bei Master Out Doppel oder Triple."
+    GameType.CRICKET -> "Jede Zahl von 15 bis 20 und Bull dreimal treffen, um sie zu schließen. Weitere Treffer zählen Punkte, solange ein Gegner sie noch offen hat. Bei Cut Throat bekommen die Gegner die Punkte – wenig ist gut. Maximal 20 Runden."
+    GameType.SHANGHAI -> "In Runde 1 zählt nur die 1, in Runde 2 nur die 2 usw. Single, Double und Triple derselben Zahl in einer Aufnahme (Shanghai) gewinnt sofort."
+    GameType.KILLER -> "Jeder bekommt eine Zahl. Triff das Doppel deiner Zahl, um Killer zu werden. Als Killer nimmst du Gegnern mit dem Doppel ihrer Zahl ein Leben. Triffst du als Killer dein eigenes Doppel, verlierst du ein Leben."
+    GameType.HALVE_IT -> "Start mit 40 Punkten. Ziele: 15, 16, Doppel, 17, 18, Triple, 19, 20, Bull. Wer das Ziel in einer Aufnahme nicht trifft, dessen Punkte werden halbiert."
+    GameType.COUNT_UP -> "Alle Punkte werden addiert. Wer nach der letzten Runde vorn liegt, gewinnt."
+    GameType.ATC -> "Die Zahlen 1 bis 20 (und Bull) der Reihe nach treffen. Mit „Springen“ bringt ein Doppel zwei und ein Triple drei Felder weiter."
+    GameType.BOBS27 -> "Start mit 27 Punkten. Pro Runde ein Doppel von D1 bis Bull. Jeder Treffer zählt den Doppelwert, keiner abgezogen. Unter 0 ist man raus."
+    GameType.CHECKOUT121 -> "Die Zielzahl in höchstens drei Aufnahmen mit Doppel auschecken. Geschafft: Ziel +1. Nicht geschafft: Ziel −1."
+    GameType.CHECKOUT_RANDOM -> "Pro Aufgabe ein zufälliges Finish, das in drei Darts mit Doppel gecheckt werden muss."
+    GameType.DOUBLES -> "Pro Runde ein Doppel, drei Darts. Gezählt werden die Treffer."
+    GameType.TRIPLES -> "Pro Runde ein Triple, drei Darts. Gezählt werden die Treffer."
+    GameType.SCORING -> "Alle Aufnahmen auf eine Zahl. Nur Treffer auf dieser Zahl zählen."
+}
+
+@Composable
+fun SetupScreen(vm: DartsViewModel) {
+    val t = vm.gameType
+    val s = vm.settings
+    fun set(n: GameSettings) = vm.updateSettings(n)
+
+    Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        Column(
+            Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            TopBar(t.title) { vm.goHome() }
+            Text(rules(t), fontSize = 14.sp, color = Muted)
+            when (t) {
+                GameType.X01 -> {
+                    Label("Startpunkte")
+                    Toggles(listOf(101, 301, 501, 701, 901), s.x01Start, { "$it" }) { set(s.copy(x01Start = it)) }
+                    Label("Check-out")
+                    Toggles(OutMode.entries.toList(), s.outMode, { it.label }) { set(s.copy(outMode = it)) }
+                    SwitchRow("Double In", s.doubleIn) { set(s.copy(doubleIn = it)) }
+                    Label("Legs (First to)")
+                    Toggles(listOf(1, 2, 3, 4, 5, 7), s.legs, { "$it" }) { set(s.copy(legs = it)) }
+                }
+                GameType.CRICKET -> SwitchRow("Cut Throat", s.cutThroat) { set(s.copy(cutThroat = it)) }
+                GameType.SHANGHAI -> {
+                    Label("Runden")
+                    Toggles(listOf(7, 10, 20), s.shanghaiRounds, { "1–$it" }) { set(s.copy(shanghaiRounds = it)) }
+                }
+                GameType.KILLER -> {
+                    Label("Leben")
+                    Toggles(listOf(1, 3, 5), s.killerLives, { "$it" }) { set(s.copy(killerLives = it)) }
+                }
+                GameType.COUNT_UP -> {
+                    Label("Runden")
+                    Toggles(listOf(5, 8, 10, 15, 20), s.countUpRounds, { "$it" }) { set(s.copy(countUpRounds = it)) }
+                }
+                GameType.ATC -> {
+                    Label("Felder")
+                    Toggles(AtcMode.entries.toList(), s.atcMode, { it.label.removePrefix("Nur ") }) { set(s.copy(atcMode = it)) }
+                    SwitchRow("Bull am Ende", s.atcBull) { set(s.copy(atcBull = it)) }
+                    if (s.atcMode == AtcMode.ANY) SwitchRow("Springen (Doppel = 2, Triple = 3 weiter)", s.atcJump) { set(s.copy(atcJump = it)) }
+                }
+                GameType.CHECKOUT121 -> {
+                    Label("Start")
+                    Toggles(listOf(61, 81, 101, 121), s.c121Start, { "$it" }) { set(s.copy(c121Start = it)) }
+                    Label("Versuche")
+                    Toggles(listOf(5, 10, 20), s.c121Attempts, { "$it" }) { set(s.copy(c121Attempts = it)) }
+                }
+                GameType.CHECKOUT_RANDOM -> {
+                    Label("Bereich")
+                    Toggles(GameSettings.CHECKOUT_RANGES.indices.toList(), s.checkoutRange, {
+                        val (lo, hi) = GameSettings.CHECKOUT_RANGES[it]
+                        if (lo == 2 && hi == 170) "Alle" else "$lo–$hi"
+                    }) { set(s.copy(checkoutRange = it)) }
+                    Label("Aufgaben")
+                    Toggles(listOf(10, 20, 30, 50), s.checkoutAttempts, { "$it" }) { set(s.copy(checkoutAttempts = it)) }
+                }
+                GameType.DOUBLES, GameType.TRIPLES -> SwitchRow("Zufällige Reihenfolge", s.randomOrder) { set(s.copy(randomOrder = it)) }
+                GameType.SCORING -> {
+                    Label("Ziel")
+                    Toggles(listOf(20, 19, 18, 17, 25), s.scoringTarget, { if (it == 25) "Bull" else "T$it" }) { set(s.copy(scoringTarget = it)) }
+                    Label("Aufnahmen")
+                    Toggles(listOf(10, 20, 30), s.scoringRounds, { "$it" }) { set(s.copy(scoringRounds = it)) }
+                }
+                GameType.HALVE_IT, GameType.BOBS27 -> {}
+            }
+        }
+        Column(
+            Modifier.width(320.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Label("Spieler")
             vm.names.forEachIndexed { i, n ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -163,337 +295,100 @@ fun HomeScreen(vm: DartsViewModel) {
                     if (vm.names.size > 1) TextButton(onClick = { vm.removePlayer(i) }) { Text("✕") }
                 }
             }
-            if (vm.names.size < 4) OutlinedButton(onClick = { vm.addPlayer() }) { Text("+ Spieler") }
-            Label("Startpunkte")
-            Toggles(listOf(301, 501, 701), vm.startScore, { "$it" }) { vm.startScore = it; vm.saveSettings() }
-            Label("Legs (First to)")
-            Toggles(listOf(1, 2, 3, 5), vm.legs, { "$it" }) { vm.legs = it; vm.saveSettings() }
-            SwitchRow("Double Out", vm.doubleOut) { vm.doubleOut = it; vm.saveSettings() }
-        }
-        Column(
-            Modifier.width(330.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Label("Kamera")
-                    Text(
-                        if (vm.calibrated) "Kalibriert. Neu kalibrieren, wenn das Handy bewegt wurde."
-                        else "Noch nicht kalibriert. Ohne Kalibrierung kannst du nur von Hand zählen.",
-                        fontSize = 14.sp,
-                    )
-                    Button(onClick = { vm.openCalibration() }, modifier = Modifier.fillMaxWidth()) { Text("Kalibrieren") }
-                }
-            }
-            Label("Erkennung")
-            Text("Schwelle: ${vm.threshold.toInt()}  (kleiner = empfindlicher)", fontSize = 14.sp)
-            Slider(
-                value = vm.threshold, valueRange = 12f..60f,
-                onValueChange = { vm.threshold = it; vm.applyDetectorSettings() },
-                onValueChangeFinished = { vm.saveSettings() },
-            )
-            Text("Mindestgröße Dart: ${vm.minArea.toInt()} Pixel", fontSize = 14.sp)
-            Slider(
-                value = vm.minArea, valueRange = 10f..200f,
-                onValueChange = { vm.minArea = it; vm.applyDetectorSettings() },
-                onValueChangeFinished = { vm.saveSettings() },
-            )
-            SwitchRow("Ansager", vm.voice) { vm.voice = it; vm.saveSettings() }
-            Button(onClick = { vm.startGame() }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                Text("Spiel starten", fontSize = 18.sp)
+            if (vm.names.size < 8) OutlinedButton(onClick = { vm.addPlayer() }) { Text("+ Spieler") }
+            if (!vm.canStart()) Text("${t.title} braucht mindestens ${t.minPlayers} Spieler.", color = Red, fontSize = 13.sp)
+            if (!vm.calibrated) Text("Kamera noch nicht kalibriert – du kannst trotzdem von Hand zählen.", color = Muted, fontSize = 13.sp)
+            Button(onClick = { vm.startGame() }, enabled = vm.canStart(), modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text("Start", fontSize = 18.sp)
             }
         }
     }
 }
 
-// ---------------------------------------------------------------- camera view with overlay
+// ---------------------------------------------------------------- settings
 
 @Composable
-fun CameraView(vm: DartsViewModel, modifier: Modifier, calibrating: Boolean) {
-    val bmp = vm.frame
-    val fw = vm.frameW
-    val fh = vm.frameH
-    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
-        if (bmp == null || fw == 0 || fh == 0) {
-            Text("Kamera startet …", color = Muted)
-        } else {
-            val cal = vm.calib
-            val toImg = remember(cal, fw, fh) { Homography.fromPoints(CAL_BOARD, cal.map { Pt(it.x * fw, it.y * fh) }) }
-            var boxSize by remember { mutableStateOf(IntSize.Zero) }
-            var drag by remember { mutableIntStateOf(-1) }
-            val paint = remember {
-                android.graphics.Paint().apply {
-                    color = android.graphics.Color.WHITE
-                    textSize = 36f
-                    isAntiAlias = true
-                    isFakeBoldText = true
-                    setShadowLayer(4f, 0f, 0f, android.graphics.Color.BLACK)
-                }
-            }
-            val gesture = if (calibrating) {
-                Modifier.pointerInput(fw, fh) {
-                    detectDragGestures(
-                        onDragStart = { o ->
-                            val sc = boxSize.width.toFloat() / fw
-                            var bi = -1
-                            var bd = Float.MAX_VALUE
-                            vm.calib.forEachIndexed { i, p ->
-                                val dx = (p.x * fw * sc).toFloat() - o.x
-                                val dy = (p.y * fh * sc).toFloat() - o.y
-                                val d = dx * dx + dy * dy
-                                if (d < bd) { bd = d; bi = i }
-                            }
-                            drag = if (bd < 120f * 120f) bi else -1
-                        },
-                        onDragEnd = { drag = -1 },
-                        onDragCancel = { drag = -1 },
-                        onDrag = { change, amount ->
-                            if (drag >= 0 && boxSize.width > 0) {
-                                change.consume()
-                                val p = vm.calib[drag]
-                                vm.moveCalib(
-                                    drag,
-                                    Pt(
-                                        (p.x + amount.x / boxSize.width).coerceIn(0.0, 1.0),
-                                        (p.y + amount.y / boxSize.height).coerceIn(0.0, 1.0),
-                                    ),
-                                )
-                            }
-                        },
-                    )
-                }
-            } else Modifier
-
-            Canvas(
-                Modifier.aspectRatio(fw.toFloat() / fh)
-                    .onSizeChanged { boxSize = it }
-                    .then(gesture)
-            ) {
-                val dst = IntSize(size.width.toInt(), size.height.toInt())
-                drawImage(bmp, dstSize = dst)
-                if (vm.showMask && !calibrating) vm.mask?.let { drawImage(it, dstSize = dst) }
-                val sc = size.width / fw
-                val hm = toImg
-                if (hm != null) {
-                    val ring = if (calibrating) Green else Green.copy(alpha = 0.55f)
-                    val stroke = Stroke(width = 1.5.dp.toPx())
-                    for (r in doubleArrayOf(Board.R_BULL, Board.R_OBULL, Board.R_TIN, Board.R_TOUT, Board.R_DIN, Board.R_DOUT)) {
-                        val path = Path()
-                        for (k in 0..72) {
-                            val a = Math.toRadians(k * 5.0)
-                            val p = hm.map(r * cos(a), r * sin(a))
-                            val x = (p.x * sc).toFloat()
-                            val y = (p.y * sc).toFloat()
-                            if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawPath(path, ring, style = stroke)
-                    }
-                    for (i in 0 until 20) {
-                        val a = Math.toRadians(9.0 + 18.0 * i)
-                        val p1 = hm.map(Board.R_OBULL * cos(a), Board.R_OBULL * sin(a))
-                        val p2 = hm.map(Board.R_DOUT * cos(a), Board.R_DOUT * sin(a))
-                        drawLine(
-                            ring,
-                            Offset((p1.x * sc).toFloat(), (p1.y * sc).toFloat()),
-                            Offset((p2.x * sc).toFloat(), (p2.y * sc).toFloat()),
-                            strokeWidth = 1.5.dp.toPx(),
-                        )
-                    }
-                    if (!calibrating) {
-                        vm.game?.turnHits?.forEachIndexed { i, hit ->
-                            if (hit != null) {
-                                val p = hm.map(hit.x, hit.y)
-                                val c = Offset((p.x * sc).toFloat(), (p.y * sc).toFloat())
-                                drawCircle(Color.Yellow, radius = 6.dp.toPx(), center = c)
-                                drawCircle(Color.Black, radius = 6.dp.toPx(), center = c, style = Stroke(2.dp.toPx()))
-                                drawContext.canvas.nativeCanvas.drawText("${i + 1}", c.x + 10.dp.toPx(), c.y - 8.dp.toPx(), paint)
-                            }
-                        }
-                    }
-                }
-                if (calibrating) {
-                    vm.calib.forEachIndexed { i, p ->
-                        val c = Offset((p.x * fw * sc).toFloat(), (p.y * fh * sc).toFloat())
-                        drawCircle(Red, radius = 16.dp.toPx(), center = c, style = Stroke(3.dp.toPx()))
-                        drawCircle(Red, radius = 3.dp.toPx(), center = c)
-                        drawContext.canvas.nativeCanvas.drawText(CAL_LABELS[i], c.x + 20.dp.toPx(), c.y - 14.dp.toPx(), paint)
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------- calibration
-
-@Composable
-fun CalibrateScreen(vm: DartsViewModel) {
-    Row(Modifier.fillMaxSize().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CameraView(vm, Modifier.weight(1f).fillMaxHeight(), calibrating = true)
-        Column(
-            Modifier.width(260.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("Kalibrieren", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Text(
-                "1. Handy fest aufstellen, z. B. auf einem Stativ. Die ganze Scheibe muss im Bild sein.\n\n" +
-                    "2. Ziehe die vier roten Punkte auf die Außenkante des Doppelrings, jeweils mittig bei 20, 6, 3 und 11.\n\n" +
-                    "3. Das grüne Netz muss genau auf den Drähten der Scheibe liegen.",
-                fontSize = 14.sp,
-            )
-            Button(onClick = { vm.saveCalibration() }, modifier = Modifier.fillMaxWidth()) { Text("Speichern") }
-            OutlinedButton(onClick = { vm.resetCalibration() }, modifier = Modifier.fillMaxWidth()) { Text("Punkte zurücksetzen") }
-            TextButton(onClick = { vm.goHome() }) { Text("Abbrechen") }
-        }
-    }
-}
-
-// ---------------------------------------------------------------- game
-
-@Composable
-fun GameScreen(vm: DartsViewModel) {
-    val g = vm.game ?: return
-    var editIdx by remember { mutableStateOf<Int?>(null) } // -1 = manual entry
-    val p = g.cur()
-
-    Row(Modifier.fillMaxSize().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            CameraView(vm, Modifier.weight(1f).fillMaxWidth(), calibrating = false)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(vm.detStatus, Modifier.weight(1f), color = Muted, maxLines = 1, fontSize = 14.sp)
-                Text("Auto", fontSize = 14.sp)
-                Switch(checked = vm.autoDetect, onCheckedChange = { vm.autoDetect = it })
-                Text("Maske", fontSize = 14.sp)
-                Switch(checked = vm.showMask, onCheckedChange = { vm.setMaskVisible(it) })
-            }
-        }
-        Column(
-            Modifier.width(330.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(p.name, Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                TextButton(onClick = { vm.goHome() }) { Text("Beenden") }
-            }
-            Text("${p.remaining}", fontSize = 76.sp, fontWeight = FontWeight.Bold, lineHeight = 76.sp)
-            val left = 3 - g.turn.size
-            val co = if (g.cfg.doubleOut && !g.turnDone) Board.checkout(p.remaining, left) else null
-            if (co != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Checkout", color = Muted, fontSize = 13.sp)
-                    co.forEach {
-                        Box(Modifier.background(Green, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text(it, fontWeight = FontWeight.Bold, color = Color.White)
-                        }
-                    }
-                }
-            }
-            Text(
-                "Ø ${f1(p.average)} · Leg ${g.leg}" + if (g.cfg.legs > 1) " · First to ${g.cfg.legs}" else "",
-                color = Muted, fontSize = 14.sp,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                for (i in 0 until 3) {
-                    val d = g.turn.getOrNull(i)
-                    OutlinedButton(
-                        onClick = { if (d != null) editIdx = g.turnActionIdx[i] },
-                        enabled = d != null,
-                        modifier = Modifier.weight(1f).height(52.dp),
-                        contentPadding = PaddingValues(0.dp),
-                    ) { Text(d?.label ?: "–", fontSize = 20.sp, fontWeight = FontWeight.Bold) }
-                }
-                Text("${g.turnScore()}", Modifier.width(56.dp), fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            }
-            when {
-                g.bust -> Text("Überworfen", color = Red, fontWeight = FontWeight.Bold)
-                g.turnDone -> Text("Darts ziehen – es geht automatisch weiter.", color = Muted, fontSize = 13.sp)
-                else -> Text("Tippe einen Dart an, um ihn zu korrigieren.", color = Muted, fontSize = 13.sp)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = { vm.next() }, modifier = Modifier.weight(1f)) { Text("Weiter") }
-                OutlinedButton(onClick = { vm.undo() }, modifier = Modifier.weight(1f)) { Text("Rückgängig") }
-            }
-            OutlinedButton(onClick = { editIdx = -1 }, enabled = !g.turnDone, modifier = Modifier.fillMaxWidth()) {
-                Text("Dart von Hand eingeben")
-            }
-            Spacer(Modifier.height(4.dp))
-            g.players.forEachIndexed { i, q ->
-                Row(
-                    Modifier.fillMaxWidth()
-                        .background(if (i == g.current) Line else Color.Transparent, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(q.name, Modifier.weight(1f), maxLines = 1)
-                    Text("Ø ${f1(q.average)}", color = Muted, fontSize = 13.sp)
-                    if (g.cfg.legs > 1) Text("  L ${q.legs}", color = Muted, fontSize = 13.sp)
-                    Text("${q.remaining}", Modifier.width(60.dp), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-
-    editIdx?.let { idx ->
-        DartPicker(
-            editing = idx >= 0,
-            onPick = { d -> if (idx >= 0) vm.correct(idx, d) else vm.addManual(d); editIdx = null },
-            onDelete = { vm.removeThrow(idx); editIdx = null },
-            onDismiss = { editIdx = null },
+fun SettingsScreen(vm: DartsViewModel) {
+    Column(
+        Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TopBar("Erkennung & Ansager") { vm.saveDetectorSettings(); vm.goHome() }
+        Text("Schwelle: ${vm.threshold.toInt()}  (kleiner = empfindlicher)", fontSize = 14.sp)
+        Slider(
+            value = vm.threshold, valueRange = 10f..60f,
+            onValueChange = { vm.threshold = it; vm.applyDetectorSettings() },
+            onValueChangeFinished = { vm.saveDetectorSettings() },
+        )
+        Text("Mindestgröße Dart: ${vm.minArea.toInt()} Pixel", fontSize = 14.sp)
+        Slider(
+            value = vm.minArea, valueRange = 10f..300f,
+            onValueChange = { vm.minArea = it; vm.applyDetectorSettings() },
+            onValueChangeFinished = { vm.saveDetectorSettings() },
+        )
+        Text("Spitzen-Ausgleich: ${vm.tipLength.toInt()} mm", fontSize = 14.sp)
+        Text(
+            "Die dünne Stahlspitze sieht die Kamera oft nicht. Liegen erkannte Treffer immer ein Stück zu weit " +
+                "zur Kamera hin bzw. vom Board weg, diesen Wert erhöhen. Typisch 0–15 mm.",
+            fontSize = 12.sp, color = Muted,
+        )
+        Slider(
+            value = vm.tipLength, valueRange = 0f..30f,
+            onValueChange = { vm.tipLength = it; vm.applyDetectorSettings() },
+            onValueChangeFinished = { vm.saveDetectorSettings() },
+        )
+        SwitchRow("Ansager (Sprachausgabe)", vm.voice) { vm.voice = it; vm.saveDetectorSettings() }
+        Text(
+            "Tipp: Im Spiel zeigt eine türkise Linie, welchen Dart die Kamera gefunden hat. Der rote Punkt ist die erkannte Spitze. " +
+                "Mit dem Schalter „Maske“ siehst du, was die Kamera als Veränderung wahrnimmt.",
+            fontSize = 12.sp, color = Muted,
         )
     }
-    g.winner?.let { w -> WinnerDialog(vm, g, w) }
 }
 
+// ---------------------------------------------------------------- history
+
 @Composable
-private fun DartPicker(editing: Boolean, onPick: (Dart) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
-    var mult by remember { mutableIntStateOf(1) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (editing) "Dart korrigieren" else "Dart eingeben") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Toggles(listOf(1, 2, 3), mult, { when (it) { 1 -> "Single"; 2 -> "Double"; else -> "Triple" } }) { mult = it }
-                for (row in 0 until 2) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (c in 1..10) {
-                            val n = row * 10 + c
-                            OutlinedButton(
-                                onClick = { onPick(Dart(n, mult)) },
-                                modifier = Modifier.weight(1f).height(44.dp),
-                                contentPadding = PaddingValues(0.dp),
-                            ) { Text("$n") }
+fun HistoryScreen(vm: DartsViewModel) {
+    var confirm by remember { mutableStateOf(false) }
+    val fmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.GERMANY) }
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { TopBar("Verlauf & Statistik") { vm.goHome() } }
+            if (vm.history.isNotEmpty()) TextButton(onClick = { confirm = true }) { Text("Verlauf löschen", color = Red) }
+        }
+        val h = vm.history
+        if (h.isEmpty()) {
+            Text("Noch keine beendeten Spiele.", color = Muted)
+        } else {
+            val perPlayer = h.flatMap { e -> e.players.map { it.name } }.groupingBy { it }.eachCount()
+            val wins = h.flatMap { e -> e.players.filter { it.winner && e.players.size > 1 }.map { it.name } }.groupingBy { it }.eachCount()
+            Text(
+                perPlayer.entries.sortedByDescending { it.value }.joinToString("   ") { "${it.key}: ${it.value} Spiele, ${wins[it.key] ?: 0} Siege" },
+                fontSize = 13.sp, color = Muted,
+            )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                h.forEach { e ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${e.title}  ·  ${fmt.format(Date(e.time))}", fontWeight = FontWeight.Bold)
+                            e.players.forEach { p ->
+                                Text((if (p.winner && e.players.size > 1) "🏆 " else "") + "${p.name}: ${p.main}", fontSize = 14.sp)
+                                Text(p.summary, fontSize = 12.sp, color = Muted)
+                            }
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(onClick = { onPick(Dart(25, 1)) }, modifier = Modifier.weight(1f)) { Text("25") }
-                    OutlinedButton(onClick = { onPick(Dart(25, 2)) }, modifier = Modifier.weight(1f)) { Text("Bull") }
-                    OutlinedButton(onClick = { onPick(Dart.MISS) }, modifier = Modifier.weight(1f)) { Text("Miss") }
-                }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
-        dismissButton = { if (editing) TextButton(onClick = onDelete) { Text("Löschen", color = Red) } },
-    )
-}
-
-@Composable
-private fun WinnerDialog(vm: DartsViewModel, g: X01, w: Int) {
-    AlertDialog(
-        onDismissRequest = {},
-        title = { Text("${g.players[w].name} gewinnt!") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                g.players.forEach { p ->
-                    Text(
-                        "${p.name}: Ø ${f1(p.average)} · Legs ${p.legs} · Höchste ${p.high} · 180er ${p.n180} · " +
-                            "Finish ${p.highFinish} · Checkout ${p.coHits}/${p.coAtt}",
-                        fontSize = 14.sp,
-                    )
-                }
-            }
-        },
-        confirmButton = { Button(onClick = { vm.rematch() }) { Text("Revanche") } },
-        dismissButton = { TextButton(onClick = { vm.goHome() }) { Text("Menü") } },
-    )
+        }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Verlauf löschen?") },
+            text = { Text("Alle gespeicherten Ergebnisse werden entfernt.") },
+            confirmButton = { TextButton(onClick = { vm.clearHistory(); confirm = false }) { Text("Löschen", color = Red) } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Abbrechen") } },
+        )
+    }
 }

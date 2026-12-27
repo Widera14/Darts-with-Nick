@@ -1,18 +1,39 @@
 package de.oche.darts
 
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sin
 
-/** Board positions (mm) of the four calibration points: outer edge of the double ring, centred on 20, 6, 3, 11. */
-val CAL_BOARD = listOf(Pt(0.0, 170.0), Pt(170.0, 0.0), Pt(0.0, -170.0), Pt(-170.0, 0.0))
-val CAL_LABELS = listOf("20", "6", "3", "11")
+data class CalPoint(val label: String, val board: Pt)
+
+private fun onRing(deg: Double, r: Double = Board.R_DOUT) =
+    Pt(r * cos(Math.toRadians(deg)), r * sin(Math.toRadians(deg)))
+
+/**
+ * Calibration points in board millimetres. The first four (outer edge of the double ring,
+ * centred on 20 / 6 / 3 / 11) are required. The other five are optional extra points that
+ * make the calibration more precise, especially for a camera mounted far to the side:
+ * the bull and four spots where a segment wire meets the outer edge of the double ring.
+ */
+val CAL_POINTS = listOf(
+    CalPoint("20", Pt(0.0, Board.R_DOUT)),
+    CalPoint("6", Pt(Board.R_DOUT, 0.0)),
+    CalPoint("3", Pt(0.0, -Board.R_DOUT)),
+    CalPoint("11", Pt(-Board.R_DOUT, 0.0)),
+    CalPoint("Bull", Pt(0.0, 0.0)),
+    CalPoint("18|4", onRing(45.0)),
+    CalPoint("9|12", onRing(135.0)),
+    CalPoint("7|16", onRing(225.0)),
+    CalPoint("15|2", onRing(315.0)),
+)
+const val CAL_BASIC = 4
 
 sealed class DetectorEvent {
     data class Status(val text: String) : DetectorEvent()
-    data class Hit(val imgX: Float, val imgY: Float, val boardX: Double, val boardY: Double, val dart: Dart) : DetectorEvent()
+    data class Hit(val tip: Pt, val tail: Pt, val board: Pt, val dart: Dart) : DetectorEvent()
     object Takeout : DetectorEvent()
     class Mask(val w: Int, val h: Int, val argb: IntArray) : DetectorEvent()
 }
@@ -22,13 +43,19 @@ sealed class DetectorEvent {
  *  1. keep a reference image of the board,
  *  2. wait until the picture is still again after something moved,
  *  3. difference image vs. reference -> largest blob = new dart,
- *  4. principal axis of the blob, the narrower end is the tip,
- *  5. tip -> board millimetres via homography -> score.
+ *  4. principal axis of the blob; the end that lies *towards the board* is the tip
+ *     (decided from the camera pose, so it works for a camera far to the side),
+ *  5. tip -> board millimetres (on the plane where the visible tip ends) -> score.
  * Runs on the camera analysis thread.
  */
 class DartDetector(private val emit: (DetectorEvent) -> Unit) {
 
+    /** Normalised image coordinates of the calibration points (first N of [CAL_POINTS]). */
     @Volatile var calibration: List<Pt>? = null
+    /** Focal length / long sensor side, from the camera characteristics (null = estimate). */
+    @Volatile var focalRatio: Double? = null
+    /** How far (mm) in front of the board the visible end of the dart is, i.e. the part of the steel point the camera misses. */
+    @Volatile var tipLengthMm = 5.0
     @Volatile var enabled = false
     @Volatile var threshold = 28
     @Volatile var minArea = 30
@@ -40,7 +67,11 @@ class DartDetector(private val emit: (DetectorEvent) -> Unit) {
     private var w = 0
     private var h = 0
     private var calUsed: List<Pt>? = null
+    private var focalUsed: Double? = null
+    private var tipUsed = Double.NaN
     private var toBoard: Homography? = null
+    private var tipToBoard: Homography? = null
+    private var pose: CameraPose? = null
     private var roi: BooleanArray? = null
     private var roiCount = 0
     private var prev: ByteArray? = null
@@ -63,23 +94,50 @@ class DartDetector(private val emit: (DetectorEvent) -> Unit) {
     }
 
     private fun setup(cal: List<Pt>) {
-        val src = cal.map { Pt(it.x * w, it.y * h) }
-        val hm = Homography.fromPoints(src, CAL_BOARD)
-        toBoard = hm
+        val img = cal.map { Pt(it.x * w, it.y * h) }
+        val board = CAL_POINTS.take(cal.size).map { it.board }
+        val b2i = Homography.fromPoints(board, img)
+        val i2b = b2i?.inverse()
+        toBoard = i2b
+        pose = if (b2i != null) CameraPose.from(b2i, w, h, focalRatio) else null
+        updateTip()
+
+        // Region of interest: everything where a dart can appear. With a side camera the
+        // shaft and flight stick out of the board towards the camera, so include the
+        // space up to 16 cm in front of the board, not just the board face.
+        val planes = ArrayList<Pair<Double, Homography>>()
+        val ps = pose
+        if (ps != null) {
+            for (z in doubleArrayOf(0.0, 40.0, 80.0, 120.0, 160.0)) ps.imageToPlane(z)?.let { planes.add(z to it) }
+        } else if (i2b != null) {
+            planes.add(0.0 to i2b)
+        }
         val r = BooleanArray(w * h)
         var c = 0
-        if (hm != null) {
-            for (y in 0 until h) for (x in 0 until w) {
+        for (y in 0 until h) for (x in 0 until w) {
+            for ((z, hm) in planes) {
                 val p = hm.map(x + 0.5, y + 0.5)
-                if (hypot(p.x, p.y) <= 230.0) { r[y * w + x] = true; c++ }
+                val lim = if (z == 0.0) 215.0 else 185.0
+                if (hypot(p.x, p.y) <= lim) {
+                    r[y * w + x] = true
+                    c++
+                    break
+                }
             }
         }
         roi = r
         roiCount = c
         calUsed = cal
+        focalUsed = focalRatio
         ref = null
         needRef = true
         dirty = true
+    }
+
+    private fun updateTip() {
+        val t = tipLengthMm
+        tipToBoard = if (t > 0.0) pose?.imageToPlane(t) ?: toBoard else toBoard
+        tipUsed = t
     }
 
     fun process(g: ByteArray, fw: Int, fh: Int) {
@@ -89,10 +147,11 @@ class DartDetector(private val emit: (DetectorEvent) -> Unit) {
             prev = null; ref = null; calUsed = null
         }
         if (cal == null) { prev = g; status("Kalibrierung fehlt"); return }
-        if (cal !== calUsed) setup(cal)
-        val hm = toBoard
+        if (cal !== calUsed || focalRatio != focalUsed) setup(cal)
+        else if (tipLengthMm != tipUsed) updateTip()
+        val i2b = toBoard
         val r = roi
-        if (hm == null || r == null || roiCount == 0) { prev = g; status("Kalibrierung ungültig"); return }
+        if (i2b == null || r == null || roiCount == 0) { prev = g; status("Kalibrierung ungültig"); return }
         if (!enabled) { prev = g; return }
 
         val p = prev
@@ -125,10 +184,10 @@ class DartDetector(private val emit: (DetectorEvent) -> Unit) {
             status("Bereit – wirf!")
             return
         }
-        evaluate(g, ref!!, hm, r)
+        evaluate(g, ref!!, r)
     }
 
-    private fun evaluate(g: ByteArray, rf: ByteArray, hm: Homography, r: BooleanArray) {
+    private fun evaluate(g: ByteArray, rf: ByteArray, r: BooleanArray) {
         val n = w * h
         val t = threshold
         val diff = BooleanArray(n)
@@ -216,13 +275,6 @@ class DartDetector(private val emit: (DetectorEvent) -> Unit) {
             if (tt > tmax) tmax = tt
         }
         val len = tmax - tmin
-        val band = max(2.0, len * 0.15)
-        var nMin = 0
-        var nMax = 0
-        for (k in 0 until c) {
-            if (proj[k] <= tmin + band) nMin++
-            if (proj[k] >= tmax - band) nMax++
-        }
 
         fun endPoint(atMin: Boolean): Pt {
             val edge = max(1.5, len * 0.03)
@@ -236,17 +288,53 @@ class DartDetector(private val emit: (DetectorEvent) -> Unit) {
             return Pt(ax / m + 0.5, ay / m + 0.5)
         }
 
-        val narrowAtMin = nMin <= nMax
-        var tip = endPoint(narrowAtMin)
+        val endMin = endPoint(true)
+        val endMax = endPoint(false)
+
+        // Which end is the tip? The dart sticks out of the board towards the camera, so the
+        // flight lies in the image direction in which "in front of the board" points.
+        var tipAtMin: Boolean? = null
+        val ps = pose
+        val i2b = toBoard
+        if (ps != null && i2b != null) {
+            val cb = i2b.map(mx + 0.5, my + 0.5)
+            val p0 = ps.project(cb.x, cb.y, 0.0)
+            val p1 = ps.project(cb.x, cb.y, 30.0)
+            val ox = p1.x - p0.x
+            val oy = p1.y - p0.y
+            val ax = endMax.x - endMin.x
+            val ay = endMax.y - endMin.y
+            val ol = hypot(ox, oy)
+            val al = hypot(ax, ay)
+            if (ol > 1e-6 && al > 1e-6) {
+                val cosv = (ax * ox + ay * oy) / (ol * al)
+                if (abs(cosv) >= 0.3) tipAtMin = cosv > 0 // min->max points away from the board: min is the tip
+            }
+        }
+        val confident = tipAtMin != null
+        val minIsTip: Boolean = tipAtMin ?: run {
+            // Fallback: the narrower end is the tip.
+            val band = max(2.0, len * 0.15)
+            var nMin = 0
+            var nMax = 0
+            for (k in 0 until c) {
+                if (proj[k] <= tmin + band) nMin++
+                if (proj[k] >= tmax - band) nMax++
+            }
+            nMin <= nMax
+        }
+
+        val hm = tipToBoard ?: i2b ?: return
+        var tip = if (minIsTip) endMin else endMax
+        var tail = if (minIsTip) endMax else endMin
         var b = hm.map(tip.x, tip.y)
-        if (hypot(b.x, b.y) > 175.0) {
-            val alt = endPoint(!narrowAtMin)
-            val b2 = hm.map(alt.x, alt.y)
-            if (hypot(b2.x, b2.y) < hypot(b.x, b.y)) { tip = alt; b = b2 }
+        if (!confident && hypot(b.x, b.y) > 175.0) {
+            val b2 = hm.map(tail.x, tail.y)
+            if (hypot(b2.x, b2.y) < hypot(b.x, b.y)) { val tmp = tip; tip = tail; tail = tmp; b = b2 }
         }
         val dart = Board.score(b.x, b.y)
         ref = g
-        emit(DetectorEvent.Hit(tip.x.toFloat(), tip.y.toFloat(), b.x, b.y, dart))
+        emit(DetectorEvent.Hit(tip, tail, b, dart))
         status("Dart erkannt: ${dart.label}")
     }
 
