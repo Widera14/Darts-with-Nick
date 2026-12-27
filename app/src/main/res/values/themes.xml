@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="oche_bg">#FF0D1210</color>
+    <color name="oche_red">#FFD12B2B</color>
+    <color name="oche_green">#FF1B8A4B</color>
+
+    <style name="Theme.Oche" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/oche_bg</item>
+        <item name="android:statusBarColor">@color/oche_bg</item>
+        <item name="android:navigationBarColor">@color/oche_bg</item>
+    </style>
+</resources>
